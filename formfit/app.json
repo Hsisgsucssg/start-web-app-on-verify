@@ -1,0 +1,51 @@
+{
+  "expo": {
+    "name": "FormFit",
+    "slug": "formfit",
+    "version": "1.0.0",
+    "scheme": "formfit",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "plugins": [
+      "expo-router",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow FormFit to take photos so you can fit them to upload requirements.",
+          "photosPermission": "Allow FormFit to read your photos so it can resize them locally."
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow FormFit to read your photos so it can resize them locally.",
+          "savePhotosPermission": "Allow FormFit to save fitted images to your gallery.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "android": {
+      "package": "com.formfit.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#0F172A",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "READ_MEDIA_IMAGES",
+        "READ_EXTERNAL_STORAGE"
+      ]
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    }
+  }
+}
