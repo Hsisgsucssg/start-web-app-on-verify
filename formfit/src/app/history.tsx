@@ -6,6 +6,7 @@ import { PrimaryButton } from '../components/ui';
 import { theme } from '../lib/theme';
 import { formatBytes } from '../lib/imageUtils';
 import { saveToLibrary, shareFile } from '../lib/media';
+import { useDisplayUri } from '../lib/useDisplayUri';
 import { useAppState } from '../store/appStore';
 import type { HistoryEntry } from '../lib/types';
 
@@ -30,8 +31,7 @@ export default function HistoryScreen() {
   }
 
   async function onShare(item: HistoryEntry) {
-    const ext = item.uri.split('.').pop();
-    const result = await shareFile(item.uri, ext ? `image/${ext === 'jpg' ? 'jpeg' : ext}` : undefined);
+    const result = await shareFile(item.uri, `image/${item.format === 'jpeg' ? 'jpeg' : item.format}`);
     setStatus(result.message);
   }
 
@@ -104,10 +104,11 @@ function Entry({
   const pct =
     item.originalBytes > 0 ? Math.round(((item.originalBytes - item.resultBytes) / item.originalBytes) * 100) : 0;
   const when = new Date(item.timestamp).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const thumbUri = useDisplayUri(item.uri);
   return (
     <View style={styles.card}>
       <View style={styles.cardTop}>
-        <Image source={{ uri: item.uri }} style={styles.thumb} accessibilityLabel={`Fitted image of ${item.sourceName}`} />
+        <Image source={{ uri: thumbUri }} style={styles.thumb} accessibilityLabel={`Fitted image of ${item.sourceName}`} />
         <View style={styles.metaWrap}>
           <Text style={styles.name} numberOfLines={1}>
             {item.sourceName}

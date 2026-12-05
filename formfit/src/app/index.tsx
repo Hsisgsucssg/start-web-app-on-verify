@@ -2,23 +2,22 @@ import React, { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
-import * as FileSystem from 'expo-file-system/legacy';
-import * as ImageManipulator from 'expo-image-manipulator';
 import { Card, PrimaryButton, SectionTitle } from '../components/ui';
 import { theme } from '../lib/theme';
-import { formatBytes, sizeOptionLabel } from '../lib/imageUtils';
+import { FORMAT_MIME, formatBytes, sizeOptionLabel } from '../lib/imageUtils';
 import { processImage } from '../lib/imageEngine';
+import { engineDeps, storeOutput } from '../lib/fileOps';
 import type { OutputFormat, Preset, ResizeMode } from '../lib/types';
 import { ImageEngineError } from '../lib/types';
 import {
   guardSupported,
   hapticLight,
-  outputFileUri,
   pickImageFromCamera,
   pickImageFromLibrary,
   saveToLibrary,
   shareFile,
 } from '../lib/media';
+import { useDisplayUri } from '../lib/useDisplayUri';
 import { useAppState } from '../store/appStore';
 
 const FORMATS: OutputFormat[] = ['jpeg', 'png', 'webp'];
@@ -30,6 +29,7 @@ interface Processed {
   after: number;
   width: number;
   height: number;
+  format: OutputFormat;
 }
 
 export default function HomeScreen() {
@@ -105,11 +105,10 @@ export default function HomeScreen() {
           maxBytes: qualityMode === 'size' && kb !== null ? kb * 1024 : undefined,
           quality: qualityMode === 'quality' ? 80 : undefined,
         },
-        { manipulate: ImageManipulator.manipulateAsync, getInfo: FileSystem.getInfoAsync },
+        engineDeps,
       );
       const outName = picked.fileName ?? 'image.jpg';
-      const dest = await outputFileUri(outName, out.format);
-      await FileSystem.copyAsync({ from: out.uri, to: dest });
+      const dest = await storeOutput(out.uri, outName, out.format === 'jpeg' ? 'jpg' : out.format);
       await addHistory({
         id: `${Date.now()}`,
         timestamp: Date.now(),
@@ -119,9 +118,16 @@ export default function HomeScreen() {
         format: out.format,
         width: out.width,
         height: out.height,
-        uri: dest,
+        uri: dest.uri,
       });
-      setDone({ outUri: dest, before: out.original.sizeBytes, after: out.sizeBytes, width: out.width, height: out.height });
+      setDone({
+        outUri: dest.uri,
+        before: out.original.sizeBytes,
+        after: out.sizeBytes,
+        width: out.width,
+        height: out.height,
+        format: out.format,
+      });
       setShowOriginal(false);
       hapticLight();
     } catch (e) {
@@ -150,7 +156,7 @@ export default function HomeScreen() {
 
   async function onShare() {
     if (!done) return;
-    const result = await shareFile(done.outUri, `image/${done.outUri.split('.').pop() === 'jpg' ? 'jpeg' : done.outUri.split('.').pop()}`);
+    const result = await shareFile(done.outUri, FORMAT_MIME[done.format]);
     setStatus(result.message);
   }
 
@@ -163,6 +169,7 @@ export default function HomeScreen() {
   }
 
   const savedPercent = done && done.before > 0 ? Math.round((1 - done.after / done.before) * 100) : 0;
+  const doneDisplayUri = useDisplayUri(done?.outUri);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -288,7 +295,7 @@ export default function HomeScreen() {
 
             <View style={styles.compareFrame}>
               <Image
-                source={{ uri: showOriginal ? picked?.uri ?? done.outUri : done.outUri }}
+                source={{ uri: showOriginal ? picked?.uri ?? doneDisplayUri : doneDisplayUri }}
                 style={styles.compareImage}
                 resizeMode="contain"
                 accessibilityLabel={showOriginal ? 'Original image' : 'Fitted image'}
@@ -454,5 +461,5 @@ const styles = StyleSheet.create({
   doneActions: { marginTop: theme.space.m },
   status: { color: theme.textMuted, fontSize: 13, marginTop: theme.space.s, lineHeight: 19 },
   links: { flexDirection: 'row', justifyContent: 'space-around', marginTop: theme.space.s },
-  link: { color: '#7DD3FC', fontWeight: '600' },
+  link: { color: '#E0F2FE', fontWeight: '700', fontSize: 15 },
 });

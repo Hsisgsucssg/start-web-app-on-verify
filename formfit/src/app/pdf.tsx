@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import * as Print from 'expo-print';
-import * as FileSystem from 'expo-file-system/legacy';
 import { Stack } from 'expo-router';
 import { Card, PrimaryButton, SectionTitle } from '../components/ui';
 import { theme } from '../lib/theme';
-import { fileSizeBytes, hapticLight, pickImagesFromLibrary, shareFile } from '../lib/media';
+import { createPdfFromImages } from '../lib/pdfExport';
+import { hapticLight, pickImagesFromLibrary, shareFile } from '../lib/media';
 import { formatBytes } from '../lib/imageUtils';
 
 interface Picked {
@@ -59,29 +58,8 @@ export default function PdfScreen() {
     setStatus(null);
     setPdf(null);
     try {
-      const pages = await Promise.all(
-        images.map(async (img) => {
-          const b64 = await FileSystem.readAsStringAsync(img.uri, { encoding: FileSystem.EncodingType.Base64 });
-          const mime = img.mimeType ?? 'image/jpeg';
-          return `<div class="page"><img src="data:${mime};base64,${b64}" /></div>`;
-        }),
-      );
-      const html = `<html><head><style>
-        @page { size: A4; margin: 24pt; }
-        * { box-sizing: border-box; }
-        body { margin: 0; }
-        .page { page-break-after: always; width: 100%; height: 100vh; display: flex; align-items: center; justify-content: center; }
-        .page:last-child { page-break-after: auto; }
-        img { max-width: 100%; max-height: 100%; object-fit: contain; }
-      </style></head><body>${pages.join('')}</body></html>`;
-      const { uri } = await Print.printToFileAsync({ html });
-      const bytes = await fileSizeBytes(uri);
-      const dest = `${FileSystem.documentDirectory ?? ''}formfit-documents/${Date.now()}.pdf`;
-      await FileSystem.makeDirectoryAsync(`${FileSystem.documentDirectory ?? ''}formfit-documents`, {
-        intermediates: true,
-      }).catch(() => undefined);
-      await FileSystem.moveAsync({ from: uri, to: dest });
-      setPdf({ uri: dest, bytes });
+      const result = await createPdfFromImages(images.map((img) => ({ uri: img.uri, mimeType: img.mimeType })));
+      setPdf(result);
       hapticLight();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

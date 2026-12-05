@@ -32,6 +32,35 @@ export const SUPPORTED_INPUT_EXT = new Set([
   'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'heic', 'heif', 'avif', 'tif', 'tiff',
 ]);
 
+export const MIME_BY_EXT: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  pdf: 'application/pdf',
+};
+
+/** MIME type from a file name or uri, defaulting to JPEG for extension-less images. */
+export function mimeTypeForFile(fileNameOrUri: string): string {
+  const clean = fileNameOrUri.split('?')[0];
+  return MIME_BY_EXT[getExtension(clean)] ?? 'image/jpeg';
+}
+
+/** Refuse inputs the compressor cannot read, before any work is done. */
+export function guardSupported(fileName: string | undefined, mimeType: string | undefined): void {
+  const name = fileName ?? 'image';
+  if (!isSupportedInput(name, mimeType)) {
+    throw new ImageEngineError(`“${name}” is not a supported image format.`, 'UNSUPPORTED_FORMAT');
+  }
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes < 1024) return `${bytes} B`;

@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { HistoryEntry, Preset } from '../lib/types';
 import { allPresets, loadCustomPresets, loadHistory, saveCustomPresets, saveHistory } from '../lib/storage';
-import { deleteFile } from '../lib/media';
+import { deleteFile } from '../lib/fileOps';
 
 interface AppState {
   history: HistoryEntry[];
