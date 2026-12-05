@@ -1,12 +1,33 @@
 import React, { useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Stack } from 'expo-router';
-import { Card, PrimaryButton, SectionTitle } from '../components/ui';
-import { theme } from '../lib/theme';
+import { Platform, Pressable, View } from 'react-native';
+import { router } from 'expo-router';
+import {
+  AppText,
+  Button,
+  Card,
+  EmptyState,
+  Icon,
+  IconButton,
+  Notice,
+  PageScroll,
+  ProgressBar,
+  Screen,
+  SectionHeading,
+  Segmented,
+  StatRow,
+  TabBar,
+  Thumb,
+  TopBar,
+  pathFor,
+} from '../components/ui';
+import { radius, space } from '../lib/theme';
+import { useTheme } from '../lib/ThemeProvider';
 import { createPdfFromImages } from '../lib/pdfExport';
-import { hapticLight, pickImagesFromLibrary, shareFile } from '../lib/media';
+import type { PdfPageLayout } from '../lib/pdfExport.types';
+import { guardSupported, hapticLight, pickImagesFromLibrary, saveToLibrary, shareFile } from '../lib/media';
 import { formatBytes } from '../lib/imageUtils';
+
+const MAX_PAGES = 20;
 
 interface Picked {
   uri: string;
@@ -15,11 +36,14 @@ interface Picked {
 }
 
 export default function PdfScreen() {
+  const palette = useTheme();
   const [images, setImages] = useState<Picked[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pdf, setPdf] = useState<{ uri: string; bytes: number } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [size, setSize] = useState<PdfPageLayout['size']>('a4');
+  const [orientation, setOrientation] = useState<PdfPageLayout['orientation']>('portrait');
 
   async function addImages() {
     setError(null);
@@ -27,7 +51,24 @@ export default function PdfScreen() {
     try {
       const picked = await pickImagesFromLibrary(true);
       if (picked.length === 0) return;
-      setImages((prev) => [...prev, ...picked].slice(0, 20));
+      const accepted: Picked[] = [];
+      for (const item of picked) {
+        try {
+          guardSupported(item.fileName ?? item.uri.split('/').pop(), item.mimeType);
+          accepted.push(item);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (accepted.length === 0) return;
+      setImages((prev) => {
+        const room = MAX_PAGES - prev.length;
+        if (room <= 0) {
+          setError(`A PDF holds up to ${MAX_PAGES} pages.`);
+          return prev;
+        }
+        return [...prev, ...accepted.slice(0, room)];
+      });
       setPdf(null);
       hapticLight();
     } catch (e) {
@@ -58,8 +99,13 @@ export default function PdfScreen() {
     setStatus(null);
     setPdf(null);
     try {
-      const result = await createPdfFromImages(images.map((img) => ({ uri: img.uri, mimeType: img.mimeType })));
-      setPdf(result);
+      const layout: PdfPageLayout = { size, orientation };
+      const result = await createPdfFromImages(
+        images.map((img) => ({ uri: img.uri, mimeType: img.mimeType })),
+        layout,
+      );
+      setPdf({ uri: result.uri, bytes: result.bytes });
+      setStatus(`PDF ready · ${images.length} ${images.length === 1 ? 'page' : 'pages'}`);
       hapticLight();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -68,151 +114,202 @@ export default function PdfScreen() {
     }
   }
 
-  async function sharePdf() {
+  async function exportPdf(action: 'save' | 'share') {
     if (!pdf) return;
-    const result = await shareFile(pdf.uri, 'application/pdf');
-    setStatus(result.message);
+    const outcome =
+      action === 'save' ? await saveToLibrary(pdf.uri) : await shareFile(pdf.uri, 'application/pdf');
+    if (!outcome.ok) setError(outcome.message);
+    else setStatus(outcome.message);
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <Stack.Screen
-        options={{
-          headerShown: true,
-          headerTitle: 'Images → PDF',
-          headerStyle: { backgroundColor: theme.bg },
-          headerTintColor: theme.text,
-          headerTitleStyle: { color: theme.text },
-          headerShadowVisible: false,
-        }}
-      />
-      <ScrollView contentContainerStyle={styles.body}>
-        <SectionTitle>Pages · {images.length}</SectionTitle>
-        {images.length === 0 ? (
-          <Text style={styles.empty}>Add up to 20 images — each becomes one A4 page, in the order shown.</Text>
-        ) : (
-          <View style={styles.grid}>
-            {images.map((img, i) => (
-              <View key={`${img.uri}-${i}`} style={styles.pageCard}>
-                <Image
-                  source={{ uri: img.uri }}
-                  style={styles.thumb}
-                  accessibilityLabel={`Page ${i + 1}${img.fileName ? `, ${img.fileName}` : ''}`}
-                />
-                <View style={styles.pageActions}>
-                  <Pager label="‹" accessibilityLabel={`Move page ${i + 1} earlier`} disabled={i === 0} onPress={() => move(i, -1)} />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Remove page ${i + 1}`}
-                    onPress={() => removeAt(i)}
-                    hitSlop={8}
-                    style={styles.remove}
-                  >
-                    <Text style={styles.removeLabel}>×</Text>
-                  </Pressable>
-                  <Pager
-                    label="›"
-                    accessibilityLabel={`Move page ${i + 1} later`}
-                    disabled={i === images.length - 1}
-                    onPress={() => move(i, 1)}
-                  />
-                </View>
-              </View>
-            ))}
-          </View>
-        )}
+    <Screen>
+      <TopBar title="Images → PDF" subtitle="One document, in order" />
+      <PageScroll>
+        <AppText variant="body" tone="muted" style={{ marginTop: space.sm }}>
+          Add up to {MAX_PAGES} images, put them in order, and export a single PDF. Pages are re-encoded so
+          photos keep their orientation and metadata is dropped.
+        </AppText>
 
-        {error ? (
-          <Text style={styles.error} accessibilityLiveRegion="polite">
-            {error}
-          </Text>
-        ) : null}
+        <Card style={{ marginTop: space.xl, gap: space.md }}>
+          {images.length === 0 ? (
+            <EmptyState
+              icon="file-plus"
+              title="No pages yet"
+              body="Pick a few images and they become pages, in the order you choose."
+              action={{ label: 'Choose images', onPress: () => void addImages() }}
+            />
+          ) : (
+            <>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <AppText variant="title">
+                  {images.length} {images.length === 1 ? 'page' : 'pages'}
+                </AppText>
+                <Button label="Add" size="sm" variant="secondary" icon="plus" onPress={() => void addImages()} />
+              </View>
+              {images.map((image, index) => (
+                <View
+                  key={`${image.uri}-${index}`}
+                  style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}
+                >
+                  <View style={{ width: 26, alignItems: 'center' }}>
+                    <AppText variant="metaStrong" tone="muted">
+                      {index + 1}
+                    </AppText>
+                  </View>
+                  <Thumb uri={image.uri} size={48} label={image.fileName ?? `Page ${index + 1}`} />
+                  <AppText variant="meta" numberOfLines={1} style={{ flex: 1 }}>
+                    {image.fileName ?? `Image ${index + 1}`}
+                  </AppText>
+                  <View style={{ flexDirection: 'row' }}>
+                    <IconButton
+                      name="chevron-up"
+                      label={`Move page ${index + 1} up`}
+                      size={34}
+                      disabled={index === 0}
+                      tint={palette.textMuted}
+                      onPress={() => move(index, -1)}
+                    />
+                    <IconButton
+                      name="chevron-down"
+                      label={`Move page ${index + 1} down`}
+                      size={34}
+                      disabled={index === images.length - 1}
+                      tint={palette.textMuted}
+                      onPress={() => move(index, 1)}
+                    />
+                    <IconButton
+                      name="x"
+                      label={`Remove page ${index + 1}`}
+                      size={34}
+                      tint={palette.textMuted}
+                      onPress={() => removeAt(index)}
+                    />
+                  </View>
+                </View>
+              ))}
+            </>
+          )}
+        </Card>
+
+        <SectionHeading title="Page layout" />
+        <Card style={{ gap: space.lg }}>
+          <View style={{ gap: space.sm }}>
+            <AppText variant="micro" tone="muted">
+              Paper size
+            </AppText>
+            <Segmented
+              label="Paper size"
+              value={size}
+              onChange={setSize}
+              options={[
+                { value: 'a4', label: 'A4' },
+                { value: 'letter', label: 'Letter' },
+              ]}
+            />
+          </View>
+          <View style={{ gap: space.sm }}>
+            <AppText variant="micro" tone="muted">
+              Orientation
+            </AppText>
+            <Segmented
+              label="Orientation"
+              value={orientation}
+              onChange={setOrientation}
+              options={[
+                { value: 'portrait', label: 'Portrait' },
+                { value: 'landscape', label: 'Landscape' },
+              ]}
+            />
+          </View>
+          <AppText variant="meta" tone="subtle">
+            Each image is fitted inside its page without cropping.
+          </AppText>
+        </Card>
+
+        <View style={{ marginTop: space.xl, gap: space.md }}>
+          <Button
+            label={busy ? 'Building PDF…' : 'Create PDF'}
+            icon="file-text"
+            fullWidth
+            loading={busy}
+            disabled={images.length === 0 || busy}
+            onPress={() => void makePdf()}
+          />
+          {busy ? <ProgressBar value={0.6} label="Encoding pages…" /> : null}
+          {status && !pdf ? <Notice tone="success" title={status} /> : null}
+          {error ? <Notice tone="error" title="Could not build the PDF" detail={error} /> : null}
+        </View>
 
         {pdf ? (
-          <Card>
-            <Text style={styles.done}>PDF ready · {images.length} pages · {formatBytes(pdf.bytes)}</Text>
-            <PrimaryButton label="Share PDF" onPress={() => void sharePdf()} />
-            {status ? (
-              <Text style={styles.status} accessibilityLiveRegion="polite">
-                {status}
-              </Text>
-            ) : null}
+          <Card style={{ marginTop: space.lg, gap: space.md }} animate>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+              <View
+                style={{
+                  width: 42,
+                  height: 42,
+                  borderRadius: radius.sm,
+                  backgroundColor: palette.accentSoft,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="check" size={20} color={palette.accentInk} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <AppText variant="title">Document ready</AppText>
+                <AppText variant="meta" tone="muted">
+                  {images.length} {images.length === 1 ? 'page' : 'pages'} · measured bytes
+                </AppText>
+              </View>
+            </View>
+            <StatRow
+              items={[
+                { label: 'Size', value: formatBytes(pdf.bytes) },
+                { label: 'Paper', value: size.toUpperCase() },
+                { label: 'Layout', value: orientation === 'portrait' ? 'Portrait' : 'Landscape' },
+              ]}
+            />
+            <View style={{ flexDirection: 'row', gap: space.sm }}>
+              <View style={{ flex: 1 }}>
+                <Button
+                  label={Platform.OS === 'web' ? 'Download' : 'Save'}
+                  icon="download"
+                  fullWidth
+                  onPress={() => void exportPdf('save')}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Button
+                  label="Share"
+                  icon="share-2"
+                  variant="secondary"
+                  fullWidth
+                  onPress={() => void exportPdf('share')}
+                />
+              </View>
+            </View>
           </Card>
         ) : null}
 
-        <PrimaryButton label="Add images" variant="secondary" onPress={() => void addImages()} />
-        <PrimaryButton
-          label={busy ? 'Building…' : 'Create PDF'}
-          disabled={images.length === 0 || busy}
-          onPress={() => void makePdf()}
-        />
-      </ScrollView>
-    </SafeAreaView>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Back to image fitting"
+          onPress={() => router.push('/')}
+          style={{ marginTop: space.xxl, minHeight: 44, justifyContent: 'center' }}
+        >
+          <AppText variant="metaStrong" tone="accent" style={{ textAlign: 'center' }}>
+            ← Back to image fitting
+          </AppText>
+        </Pressable>
+        <View style={{ height: space.xxl }} />
+      </PageScroll>
+      <TabBar
+        active="pdf"
+        onNavigate={(route) => {
+          if (route !== 'pdf') router.push(pathFor(route));
+        }}
+      />
+    </Screen>
   );
 }
-
-function Pager({
-  label,
-  accessibilityLabel,
-  disabled,
-  onPress,
-}: {
-  label: string;
-  accessibilityLabel: string;
-  disabled: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      hitSlop={6}
-      style={[styles.pager, disabled && styles.pagerDisabled]}
-    >
-      <Text style={styles.pagerLabel}>{label}</Text>
-    </Pressable>
-  );
-}
-
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: theme.bg },
-  body: {
-    padding: theme.space.l,
-    gap: theme.space.m,
-    paddingBottom: theme.space.xl * 2,
-    width: '100%',
-    maxWidth: 600,
-    alignSelf: 'center',
-  },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s },
-  pageCard: { width: 104, gap: 6 },
-  thumb: { width: 104, height: 104, borderRadius: 12, backgroundColor: theme.surfaceAlt },
-  pageActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  pager: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: theme.surfaceAlt,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pagerDisabled: { opacity: 0.35 },
-  pagerLabel: { color: theme.text, fontSize: 18, lineHeight: 20, fontWeight: '700' },
-  remove: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: theme.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  removeLabel: { color: theme.danger, fontSize: 20, lineHeight: 22, fontWeight: '700' },
-  empty: { color: theme.textMuted, lineHeight: 21, fontSize: 14 },
-  error: { color: theme.danger, fontSize: 14, lineHeight: 20 },
-  done: { color: theme.text, fontWeight: '700', marginBottom: theme.space.m, fontVariant: ['tabular-nums'] },
-  status: { color: theme.textMuted, fontSize: 13, marginTop: theme.space.s, textAlign: 'center' },
-});

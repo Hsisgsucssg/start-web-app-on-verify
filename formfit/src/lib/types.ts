@@ -3,6 +3,7 @@ export type OutputFormat = 'jpeg' | 'png' | 'webp';
 export type ResizeMode =
   | { kind: 'exact'; width: number; height: number }
   | { kind: 'percentage'; percent: number }
+  | { kind: 'longEdge'; edge: number }
   | { kind: 'preset'; presetId: string };
 
 export interface ImageInfo {

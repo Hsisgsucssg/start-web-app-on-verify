@@ -1,10 +1,30 @@
-import React, { useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import React, { useMemo, useState } from 'react';
+import { Image, Platform, Pressable, View } from 'react-native';
 import { router } from 'expo-router';
-import { Card, PrimaryButton, SectionTitle } from '../components/ui';
-import { theme } from '../lib/theme';
-import { FORMAT_MIME, formatBytes, sizeOptionLabel } from '../lib/imageUtils';
+import {
+  AppText,
+  Button,
+  CapacityMeter,
+  Card,
+  Chip,
+  Divider,
+  Field,
+  Icon,
+  Notice,
+  PageScroll,
+  ProgressBar,
+  Screen,
+  SectionHeading,
+  Segmented,
+  StatRow,
+  TabBar,
+  Thumb,
+  TopBar,
+  pathFor,
+} from '../components/ui';
+import { radius, space } from '../lib/theme';
+import { useTheme } from '../lib/ThemeProvider';
+import { formatBytes, sizeOptionLabel } from '../lib/imageUtils';
 import { processImage } from '../lib/imageEngine';
 import { engineDeps, storeOutput } from '../lib/fileOps';
 import type { OutputFormat, Preset, ResizeMode } from '../lib/types';
@@ -13,453 +33,714 @@ import {
   guardSupported,
   hapticLight,
   pickImageFromCamera,
-  pickImageFromLibrary,
+  pickImagesFromLibrary,
   saveToLibrary,
   shareFile,
 } from '../lib/media';
 import { useDisplayUri } from '../lib/useDisplayUri';
 import { useAppState } from '../store/appStore';
 
-const FORMATS: OutputFormat[] = ['jpeg', 'png', 'webp'];
-const SIZE_CHIPS = [50, 100, 200, 500, 1024];
+type Workflow = 'compress' | 'resize';
+type ResizeKind = 'longEdge' | 'percentage' | 'exact';
 
-interface Processed {
-  outUri: string;
+const FORMATS: { value: OutputFormat; label: string }[] = [
+  { value: 'jpeg', label: 'JPG' },
+  { value: 'png', label: 'PNG' },
+  { value: 'webp', label: 'WebP' },
+];
+const SIZE_CHIPS = [100, 250, 500, 1024, 2048];
+
+interface Picked {
+  uri: string;
+  fileName?: string;
+  mimeType?: string;
+}
+
+interface Result {
+  id: string;
+  name: string;
+  originalUri: string;
+  resultUri: string;
   before: number;
   after: number;
   width: number;
   height: number;
+  originalWidth: number;
+  originalHeight: number;
   format: OutputFormat;
+  limit?: number;
+}
+
+const EXT: Record<OutputFormat, string> = { jpeg: 'jpg', png: 'png', webp: 'webp' };
+
+function targetFromError(error: unknown, format: OutputFormat): string {
+  if (error instanceof ImageEngineError) {
+    switch (error.code) {
+      case 'IMPOSSIBLE_TARGET':
+        return `That target is too small for a ${format.toUpperCase()} file — the format itself needs more room. Choose a larger size.`;
+      case 'OUTPUT_TOO_LARGE':
+        return 'That size is out of reach without destroying the picture. Try a larger target, or resize it smaller first.';
+      case 'INVALID_INPUT':
+        return error.message;
+      default:
+        return `Could not process that image: ${error.message}`;
+    }
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 export default function HomeScreen() {
-  const { addHistory, presets } = useAppState();
-  const [picked, setPicked] = useState<{ uri: string; fileName?: string; mimeType?: string } | null>(null);
-  const [selectedPreset, setSelectedPreset] = useState<Preset | null>(null);
+  const palette = useTheme();
+  const { addHistory, presets, history } = useAppState();
+
+  const [picked, setPicked] = useState<Picked[]>([]);
+  const [workflow, setWorkflow] = useState<Workflow>('compress');
+  const [targetKB, setTargetKB] = useState<number | null>(500);
+  const [customKB, setCustomKB] = useState('');
   const [format, setFormat] = useState<OutputFormat>('jpeg');
-  const [qualityMode, setQualityMode] = useState<'size' | 'quality'>('size');
-  const [customKB, setCustomKB] = useState('200');
+  const [resizeKind, setResizeKind] = useState<ResizeKind>('longEdge');
+  const [longEdge, setLongEdge] = useState('1600');
+  const [percent, setPercent] = useState('50');
+  const [exactW, setExactW] = useState('1080');
+  const [exactH, setExactH] = useState('1080');
+  const [activePreset, setActivePreset] = useState<Preset | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<Processed | null>(null);
-  const [showOriginal, setShowOriginal] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number; name: string } | null>(null);
+  const [error, setError] = useState<{ message: string; retry?: () => void } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [results, setResults] = useState<Result[]>([]);
+  const [compare, setCompare] = useState<Record<string, boolean>>({});
 
-  async function onPick(fromCamera: boolean) {
-    setError(null);
-    setStatus(null);
-    setDone(null);
-    try {
-      const res = fromCamera ? await pickImageFromCamera() : await pickImageFromLibrary();
-      if (!res) return;
-      guardSupported(res.fileName ?? res.uri.split('/').pop(), res.mimeType);
-      setPicked(res);
-      hapticLight();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
+  const presetsToShow = useMemo(() => presets.slice(0, 6), [presets]);
+  const recent = history.slice(0, 3);
 
-  function onSelectPreset(p: Preset) {
-    if (selectedPreset?.id === p.id) {
-      setSelectedPreset(null);
+  const effectiveTargetKB = targetKB ?? (customKB ? Number(customKB.replace(/[^0-9.]/g, '')) : NaN);
+
+  function applyPreset(preset: Preset) {
+    if (activePreset?.id === preset.id) {
+      setActivePreset(null);
       return;
     }
-    setSelectedPreset(p);
-    if (p.format) setFormat(p.format);
-    if (p.maxBytes) {
-      setQualityMode('size');
-      setCustomKB(String(Math.round(p.maxBytes / 1024)));
+    setActivePreset(preset);
+    if (preset.format) setFormat(preset.format);
+    if (preset.maxBytes) {
+      setWorkflow('compress');
+      setTargetKB(null);
+      setCustomKB(String(Math.round(preset.maxBytes / 1024)));
+    }
+    if (preset.maxDimension) {
+      setResizeKind('longEdge');
+      setLongEdge(String(preset.maxDimension));
     }
     hapticLight();
   }
 
-  function buildResize(): ResizeMode | undefined {
-    if (selectedPreset?.maxDimension) return { kind: 'preset', presetId: selectedPreset.id };
+  async function onPick(fromCamera: boolean) {
+    setError(null);
+    setStatus(null);
+    try {
+      const list = fromCamera
+        ? [await pickImageFromCamera()].filter((item): item is Picked => item !== null)
+        : await pickImagesFromLibrary(true);
+      if (list.length === 0) return;
+      const accepted: Picked[] = [];
+      for (const item of list) {
+        try {
+          guardSupported(item.fileName ?? item.uri.split('/').pop(), item.mimeType);
+          accepted.push(item);
+        } catch (e) {
+          setError({ message: e instanceof Error ? e.message : String(e) });
+        }
+      }
+      if (accepted.length > 0) {
+        setPicked((current) => [...current, ...accepted].slice(0, 10));
+        setResults([]);
+        hapticLight();
+      }
+    } catch (e) {
+      setError({ message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  function resizeRequest(): ResizeMode | undefined {
+    if (workflow === 'resize') {
+      if (resizeKind === 'longEdge') {
+        const edge = Math.round(Number(longEdge.replace(/[^0-9]/g, '')));
+        if (!Number.isFinite(edge) || edge < 16) throw new Error('Long edge must be at least 16 px.');
+        return { kind: 'longEdge', edge };
+      }
+      if (resizeKind === 'percentage') {
+        const value = Number(percent.replace(/[^0-9.]/g, ''));
+        if (!Number.isFinite(value) || value <= 0 || value > 500) {
+          throw new Error('Percentage must be between 1 and 500.');
+        }
+        return { kind: 'percentage', percent: value };
+      }
+      const width = Math.round(Number(exactW.replace(/[^0-9]/g, '')));
+      const height = Math.round(Number(exactH.replace(/[^0-9]/g, '')));
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
+        throw new Error('Width and height must be at least 1 px.');
+      }
+      return { kind: 'exact', width, height };
+    }
+    if (activePreset?.maxDimension && !activePreset.maxBytes) {
+      return { kind: 'preset', presetId: activePreset.id };
+    }
     return undefined;
   }
 
-  function parsedKB(): number | null {
-    const kb = Number(customKB.replace(/[^0-9.]/g, ''));
-    if (!Number.isFinite(kb) || kb <= 0) return null;
-    return Math.min(50 * 1024, Math.round(kb));
-  }
-
-  async function onProcess() {
-    if (!picked) return;
-    const kb = parsedKB();
-    if (qualityMode === 'size' && kb === null) {
-      setError('Enter a target size between 1 KB and 50 MB.');
-      return;
-    }
+  async function run(images: Picked[]) {
+    if (images.length === 0) return;
     setBusy(true);
     setError(null);
     setStatus(null);
-    setDone(null);
+    setResults([]);
+
+    let resize: ResizeMode | undefined;
+    let maxBytes: number | undefined;
     try {
-      const out = await processImage(
-        {
-          uri: picked.uri,
-          format,
-          resize: buildResize(),
-          maxBytes: qualityMode === 'size' && kb !== null ? kb * 1024 : undefined,
-          quality: qualityMode === 'quality' ? 80 : undefined,
-        },
-        engineDeps,
-      );
-      const outName = picked.fileName ?? 'image.jpg';
-      const dest = await storeOutput(out.uri, outName, out.format === 'jpeg' ? 'jpg' : out.format);
-      await addHistory({
-        id: `${Date.now()}`,
-        timestamp: Date.now(),
-        sourceName: outName,
-        originalBytes: out.original.sizeBytes,
-        resultBytes: out.sizeBytes,
-        format: out.format,
-        width: out.width,
-        height: out.height,
-        uri: dest.uri,
-      });
-      setDone({
-        outUri: dest.uri,
-        before: out.original.sizeBytes,
-        after: out.sizeBytes,
-        width: out.width,
-        height: out.height,
-        format: out.format,
-      });
-      setShowOriginal(false);
-      hapticLight();
-    } catch (e) {
-      if (e instanceof ImageEngineError) {
-        setError(
-          e.code === 'IMPOSSIBLE_TARGET'
-            ? `That target size is too small for a ${format.toUpperCase()} file. Try a larger size.`
-            : e.code === 'OUTPUT_TOO_LARGE'
-              ? 'Could not reach that size without destroying the image. Try a larger size or a lower-resolution preset.'
-              : e.message,
-        );
-      } else {
-        setError(e instanceof Error ? e.message : String(e));
+      resize = resizeRequest();
+      if (workflow === 'compress') {
+        if (!Number.isFinite(effectiveTargetKB) || effectiveTargetKB <= 0) {
+          throw new Error('Enter a target size between 1 KB and 50 MB.');
+        }
+        if (effectiveTargetKB > 50 * 1024) throw new Error('Target size cannot exceed 50 MB.');
+        maxBytes = Math.round(effectiveTargetKB * 1024);
       }
-    } finally {
+    } catch (e) {
+      setError({ message: e instanceof Error ? e.message : String(e) });
       setBusy(false);
+      return;
+    }
+
+    const collected: Result[] = [];
+    const failures: string[] = [];
+    for (let index = 0; index < images.length; index += 1) {
+      const image = images[index];
+      const name = image.fileName ?? `image-${index + 1}.${EXT[format]}`;
+      setProgress({ done: index, total: images.length, name });
+      try {
+        const out = await processImage(
+          { uri: image.uri, format, resize, maxBytes },
+          engineDeps,
+        );
+        const dest = await storeOutput(out.uri, name, EXT[out.format]);
+        await addHistory({
+          id: `${Date.now()}-${index}`,
+          timestamp: Date.now(),
+          sourceName: name,
+          originalBytes: out.original.sizeBytes,
+          resultBytes: out.sizeBytes,
+          format: out.format,
+          width: out.width,
+          height: out.height,
+          uri: dest.uri,
+        });
+        collected.push({
+          id: `${Date.now()}-${index}`,
+          name,
+          originalUri: image.uri,
+          resultUri: dest.uri,
+          before: out.original.sizeBytes,
+          after: out.sizeBytes,
+          width: out.width,
+          height: out.height,
+          originalWidth: out.original.width,
+          originalHeight: out.original.height,
+          format: out.format,
+          limit: maxBytes,
+        });
+        setResults([...collected]);
+      } catch (e) {
+        failures.push(`${name}: ${targetFromError(e, format)}`);
+      }
+    }
+
+    setProgress(null);
+    setBusy(false);
+    if (collected.length > 0) {
+      hapticLight();
+      setStatus(
+        collected.length === 1
+          ? 'Done. Saved to history on this device.'
+          : `Done. ${collected.length} images fitted and saved to history.`,
+      );
+    }
+    if (failures.length > 0) {
+      setError({
+        message: failures.join('\n'),
+        retry: failures.length < images.length ? () => void run(images) : undefined,
+      });
     }
   }
 
-  async function onSave() {
-    if (!done) return;
-    const result = await saveToLibrary(done.outUri);
-    setStatus(result.message);
-    if (result.ok) hapticLight();
+  async function onExport(result: Result, action: 'save' | 'share') {
+    const outcome =
+      action === 'save'
+        ? await saveToLibrary(result.resultUri)
+        : await shareFile(result.resultUri, `image/${result.format}`);
+    setStatus(outcome.ok ? outcome.message : null);
+    if (!outcome.ok) setError({ message: outcome.message });
+    else hapticLight();
   }
 
-  async function onShare() {
-    if (!done) return;
-    const result = await shareFile(done.outUri, FORMAT_MIME[done.format]);
-    setStatus(result.message);
-  }
-
-  function resetAll() {
-    setPicked(null);
-    setDone(null);
-    setError(null);
-    setStatus(null);
-    setSelectedPreset(null);
-  }
-
-  const savedPercent = done && done.before > 0 ? Math.round((1 - done.after / done.before) * 100) : 0;
-  const doneDisplayUri = useDisplayUri(done?.outUri);
+  const canRun = picked.length > 0 && !busy;
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
-        <Text style={styles.title}>FormFit</Text>
-        <Text style={styles.subtitle}>Fit any image to any requirement — offline, in seconds.</Text>
+    <Screen>
+      <TopBar title="FormFit" subtitle="Fit any image to any limit" />
+      <PageScroll footerSpace={space.xxl}>
+        <View style={{ gap: space.xs, marginTop: space.sm }}>
+          <AppText variant="micro" tone="accent">
+            No account · nothing leaves this device
+          </AppText>
+          <AppText variant="display">Make it fit,{'\n'}first time.</AppText>
+          <AppText variant="body" tone="muted" style={{ maxWidth: 430 }}>
+            Compress to an exact size, resize to the right pixels, or turn a stack of images into one PDF.
+          </AppText>
+        </View>
 
-        <SectionTitle>1. Choose an image</SectionTitle>
-        <Card>
-          <View style={styles.row}>
-            <View style={styles.btnHalf}>
-              <PrimaryButton label="Photo library" variant="secondary" onPress={() => void onPick(false)} />
-            </View>
-            <View style={styles.btnHalf}>
-              <PrimaryButton label="Camera" variant="secondary" onPress={() => void onPick(true)} />
-            </View>
-          </View>
-          {picked ? (
-            <View style={styles.previewRow}>
-              <Image source={{ uri: picked.uri }} style={styles.preview} accessibilityLabel="Selected image preview" />
-              <View style={styles.previewMeta}>
-                <Text style={styles.metaTitle} numberOfLines={1}>
-                  {picked.fileName ?? 'Selected image'}
-                </Text>
-                <Text style={styles.metaSub}>Ready to process</Text>
+        <Card style={{ marginTop: space.xl, gap: space.lg }} animate delay={40}>
+          {picked.length === 0 ? (
+            <View style={{ alignItems: 'center', gap: space.md, paddingVertical: space.lg }}>
+              <View
+                style={{
+                  width: 64,
+                  height: 64,
+                  borderRadius: radius.pill,
+                  backgroundColor: palette.accentSoft,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Icon name="upload-cloud" size={26} color={palette.accentInk} />
               </View>
-              <Pressable accessibilityRole="button" accessibilityLabel="Remove selected image" onPress={resetAll} hitSlop={12}>
-                <Text style={styles.clear}>Change</Text>
-              </Pressable>
+              <AppText variant="h2" style={{ textAlign: 'center' }}>
+                Choose an image
+              </AppText>
+              <AppText variant="meta" tone="muted" style={{ textAlign: 'center' }}>
+                JPG, PNG or WebP · one or many · up to 50 MB each
+              </AppText>
+              <View style={{ flexDirection: 'row', gap: space.sm, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <Button label="Choose file" icon="folder" onPress={() => void onPick(false)} testID="pick-file" />
+                <Button
+                  label="Camera"
+                  variant="secondary"
+                  icon="camera"
+                  onPress={() => void onPick(true)}
+                />
+              </View>
             </View>
           ) : (
-            <Text style={styles.hint}>Pick a photo or take one — nothing leaves your device.</Text>
+            <View style={{ gap: space.md }}>
+              {picked.map((image, index) => (
+                <View key={`${image.uri}-${index}`} style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+                  <Thumb uri={image.uri} label={image.fileName ?? 'Selected image'} />
+                  <View style={{ flex: 1 }}>
+                    <AppText variant="bodyStrong" numberOfLines={1}>
+                      {image.fileName ?? `Image ${index + 1} (${image.mimeType?.replace('image/', '') ?? 'image'})`}
+                    </AppText>
+                    <AppText variant="meta" tone="muted">
+                      Ready to fit
+                    </AppText>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${image.fileName ?? `image ${index + 1}`}`}
+                    hitSlop={8}
+                    onPress={() => {
+                      setPicked((current) => current.filter((_, i) => i !== index));
+                      setResults([]);
+                    }}
+                    style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+                  >
+                    <Icon name="x" size={18} color={palette.textMuted} />
+                  </Pressable>
+                </View>
+              ))}
+              <View style={{ flexDirection: 'row', gap: space.sm }}>
+                <Button label="Add more" variant="secondary" size="sm" icon="plus" onPress={() => void onPick(false)} />
+                <Button
+                  label="Clear"
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => {
+                    setPicked([]);
+                    setResults([]);
+                  }}
+                />
+              </View>
+            </View>
           )}
         </Card>
 
-        <SectionTitle>2. Target</SectionTitle>
-        <Card>
-          <View style={styles.segmentRow}>
-            <Segment active={qualityMode === 'size'} label="Max file size" onPress={() => setQualityMode('size')} />
-            <Segment active={qualityMode === 'quality'} label="Fixed quality" onPress={() => setQualityMode('quality')} />
-          </View>
+        <SectionHeading title="What do you need?" hint="One target, applied to every selected image" />
+        <Segmented
+          label="Workflow"
+          value={workflow}
+          onChange={(next) => {
+            setWorkflow(next);
+            setError(null);
+          }}
+          options={[
+            { value: 'compress', label: 'Compress' },
+            { value: 'resize', label: 'Resize' },
+          ]}
+        />
 
-          {qualityMode === 'size' ? (
-            <>
-              <View style={styles.chipWrap}>
+        {workflow === 'compress' ? (
+          <Card style={{ marginTop: space.md, gap: space.lg }} tone="surface">
+            <View style={{ gap: space.sm }}>
+              <AppText variant="micro" tone="muted">
+                Target size
+              </AppText>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
                 {SIZE_CHIPS.map((kb) => (
                   <Chip
                     key={kb}
-                    active={customKB === String(kb)}
                     label={sizeOptionLabel(kb)}
+                    selected={targetKB === kb}
                     onPress={() => {
-                      setCustomKB(String(kb));
-                      setSelectedPreset(null);
+                      setTargetKB(kb);
+                      setCustomKB('');
+                      setActivePreset(null);
+                      hapticLight();
                     }}
                   />
                 ))}
               </View>
-              <View style={styles.inputRow}>
-                <TextInput
-                  value={customKB}
-                  onChangeText={(v) => {
-                    setCustomKB(v);
-                    setSelectedPreset(null);
-                  }}
-                  keyboardType="numeric"
-                  inputMode="numeric"
-                  placeholder="200"
-                  placeholderTextColor={theme.textMuted}
-                  style={styles.input}
-                  accessibilityLabel="Target file size in kilobytes"
-                  maxLength={6}
-                />
-                <Text style={styles.inputSuffix}>KB</Text>
-                <Text style={styles.inputNote}>
-                  {(() => {
-                    const kb = parsedKB();
-                    if (kb === null) return 'Enter 1 KB – 50 MB';
-                    return `≈ ${formatBytes(kb * 1024)} limit`;
-                  })()}
-                </Text>
-              </View>
-            </>
-          ) : (
-            <Text style={styles.hint}>Re-encodes at quality 80 and keeps the original resolution.</Text>
-          )}
-
-          <Text style={styles.groupLabel}>Presets</Text>
-          <View style={styles.chipWrap}>
-            {presets.map((p) => (
-              <Chip key={p.id} active={selectedPreset?.id === p.id} label={p.name} onPress={() => onSelectPreset(p)} />
-            ))}
-          </View>
-        </Card>
-
-        <SectionTitle>3. Output format</SectionTitle>
-        <Card>
-          <View style={styles.segmentRow}>
-            {FORMATS.map((f) => (
-              <Segment key={f} active={format === f} label={f.toUpperCase()} onPress={() => setFormat(f)} />
-            ))}
-          </View>
-        </Card>
-
-        {error ? (
-          <View style={styles.errorBox} accessibilityLiveRegion="polite">
-            <Text style={styles.errorText}>{error}</Text>
-          </View>
-        ) : null}
-
-        {done ? (
-          <Card>
-            <View style={styles.doneHead}>
-              <Text style={styles.doneTitle}>
-                {formatBytes(done.before)} → {formatBytes(done.after)}
-              </Text>
-              <Text style={[styles.doneDelta, savedPercent >= 0 ? styles.doneGood : styles.doneWarn]}>
-                {savedPercent >= 0 ? `−${savedPercent}%` : `+${Math.abs(savedPercent)}%`}
-              </Text>
-            </View>
-            <Text style={styles.doneMeta}>
-              {done.width} × {done.height} px · {format.toUpperCase()}
-            </Text>
-
-            <View style={styles.compareFrame}>
-              <Image
-                source={{ uri: showOriginal ? picked?.uri ?? doneDisplayUri : doneDisplayUri }}
-                style={styles.compareImage}
-                resizeMode="contain"
-                accessibilityLabel={showOriginal ? 'Original image' : 'Fitted image'}
+              <Field
+                label="Or set a custom size"
+                value={customKB}
+                onChangeText={(text) => {
+                  setCustomKB(text.replace(/[^0-9.]/g, ''));
+                  setTargetKB(null);
+                }}
+                keyboardType="decimal-pad"
+                placeholder="e.g. 180"
+                suffix="KB"
+                hint="Measured after encoding — the file you get is checked against this limit."
               />
             </View>
-            <View style={styles.segmentRow}>
-              <Segment active={!showOriginal} label={`Fitted · ${formatBytes(done.after)}`} onPress={() => setShowOriginal(false)} />
-              <Segment active={showOriginal} label={`Original · ${formatBytes(done.before)}`} onPress={() => setShowOriginal(true)} />
-            </View>
 
-            <View style={[styles.row, styles.doneActions]}>
-              <View style={styles.btnHalf}>
-                <PrimaryButton
-                  label="Save"
-                  accessibilityLabel="Save to gallery"
-                  variant="secondary"
-                  onPress={() => void onSave()}
-                />
+            <View style={{ gap: space.sm }}>
+              <AppText variant="micro" tone="muted">
+                File format
+              </AppText>
+              <View style={{ flexDirection: 'row', gap: space.sm }}>
+                {FORMATS.map((option) => (
+                  <Chip
+                    key={option.value}
+                    label={option.label}
+                    selected={format === option.value}
+                    onPress={() => setFormat(option.value)}
+                  />
+                ))}
               </View>
-              <View style={styles.btnHalf}>
-                <PrimaryButton label="Share" variant="secondary" onPress={() => void onShare()} />
+              <AppText variant="meta" tone="subtle">
+                {format === 'png'
+                  ? 'PNG keeps transparency but compresses less — size targets are harder to hit.'
+                  : 'Re-encoding removes EXIF and GPS data. Originals are never modified.'}
+              </AppText>
+            </View>
+          </Card>
+        ) : (
+          <Card style={{ marginTop: space.md, gap: space.lg }}>
+            <Segmented
+              label="Resize by"
+              value={resizeKind}
+              onChange={setResizeKind}
+              options={[
+                { value: 'longEdge', label: 'Long edge' },
+                { value: 'percentage', label: 'Percent' },
+                { value: 'exact', label: 'Exact' },
+              ]}
+            />
+            {resizeKind === 'longEdge' ? (
+              <Field
+                label="Longest side"
+                value={longEdge}
+                onChangeText={(text) => setLongEdge(text.replace(/[^0-9]/g, ''))}
+                keyboardType="number-pad"
+                suffix="px"
+                hint="Aspect ratio is preserved, so portrait and landscape both stay true."
+              />
+            ) : resizeKind === 'percentage' ? (
+              <Field
+                label="Scale"
+                value={percent}
+                onChangeText={(text) => setPercent(text.replace(/[^0-9.]/g, ''))}
+                keyboardType="decimal-pad"
+                suffix="%"
+              />
+            ) : (
+              <View style={{ flexDirection: 'row', gap: space.md }}>
+                <View style={{ flex: 1 }}>
+                  <Field
+                    label="Width"
+                    value={exactW}
+                    onChangeText={(text) => setExactW(text.replace(/[^0-9]/g, ''))}
+                    keyboardType="number-pad"
+                    suffix="px"
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Field
+                    label="Height"
+                    value={exactH}
+                    onChangeText={(text) => setExactH(text.replace(/[^0-9]/g, ''))}
+                    keyboardType="number-pad"
+                    suffix="px"
+                  />
+                </View>
+              </View>
+            )}
+            <View style={{ gap: space.sm }}>
+              <AppText variant="micro" tone="muted">
+                Format
+              </AppText>
+              <View style={{ flexDirection: 'row', gap: space.sm }}>
+                {FORMATS.map((option) => (
+                  <Chip
+                    key={option.value}
+                    label={option.label}
+                    selected={format === option.value}
+                    onPress={() => setFormat(option.value)}
+                  />
+                ))}
               </View>
             </View>
-            {status ? (
-              <Text style={styles.status} accessibilityLiveRegion="polite">
-                {status}
-              </Text>
-            ) : null}
           </Card>
+        )}
+
+        {presetsToShow.length > 0 ? (
+          <>
+            <SectionHeading
+              title="Saved targets"
+              action={{ label: 'Manage', onPress: () => router.push('/presets') }}
+            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm }}>
+              {presetsToShow.map((preset) => (
+                <Chip
+                  key={preset.id}
+                  label={preset.name}
+                  icon={activePreset?.id === preset.id ? 'check' : 'bookmark'}
+                  selected={activePreset?.id === preset.id}
+                  onPress={() => applyPreset(preset)}
+                />
+              ))}
+            </View>
+          </>
         ) : null}
 
-        <PrimaryButton label={busy ? 'Processing…' : 'Fit image'} disabled={!picked || busy} onPress={() => void onProcess()} />
-
-        <View style={styles.links}>
-          <Pressable onPress={() => router.push('/history')} accessibilityRole="button">
-            <Text style={styles.link}>History</Text>
-          </Pressable>
-          <Pressable onPress={() => router.push('/presets')} accessibilityRole="button">
-            <Text style={styles.link}>Presets</Text>
-          </Pressable>
-          <Pressable onPress={() => router.push('/pdf')} accessibilityRole="button">
-            <Text style={styles.link}>Images → PDF</Text>
-          </Pressable>
+        <View style={{ marginTop: space.xl, gap: space.md }}>
+          <Button
+            label={
+              busy
+                ? 'Fitting…'
+                : picked.length > 1
+                  ? `Fit ${picked.length} images`
+                  : workflow === 'compress'
+                    ? 'Compress image'
+                    : 'Resize image'
+            }
+            icon="zap"
+            loading={busy}
+            disabled={!canRun}
+            fullWidth
+            onPress={() => void run(picked)}
+            testID="fit-image"
+          />
+          {progress ? (
+            <ProgressBar
+              value={progress.done / Math.max(1, progress.total)}
+              label={`${progress.name} · ${Math.min(progress.done + 1, progress.total)} of ${progress.total}`}
+            />
+          ) : null}
+          {status ? <Notice tone="success" title={status} /> : null}
+          {error ? (
+            <Notice
+              tone="error"
+              title="That one did not fit"
+              detail={error.message}
+              action={error.retry ? { label: 'Try again', onPress: error.retry } : undefined}
+            />
+          ) : null}
         </View>
-      </ScrollView>
-    </SafeAreaView>
+
+        {results.length > 0 ? (
+          <>
+            <SectionHeading title="Result" hint="Measured, not estimated" />
+            {results.map((result) => (
+              <ResultCard
+                key={result.id}
+                result={result}
+                showOriginal={Boolean(compare[result.id])}
+                onToggle={() =>
+                  setCompare((current) => ({ ...current, [result.id]: !current[result.id] }))
+                }
+                onSave={() => void onExport(result, 'save')}
+                onShare={() => void onExport(result, 'share')}
+              />
+            ))}
+          </>
+        ) : null}
+
+        <SectionHeading
+          title="Recent"
+          action={recent.length > 0 ? { label: 'See all', onPress: () => router.push('/history') } : undefined}
+        />
+        {recent.length === 0 ? (
+          <Card tone="alt">
+            <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'center' }}>
+              <Icon name="clock" size={18} color={palette.textMuted} />
+              <AppText variant="meta" tone="muted" style={{ flex: 1 }}>
+                Finished images land here. Nothing is uploaded, and nothing is kept after you delete it.
+              </AppText>
+            </View>
+          </Card>
+        ) : (
+          <View style={{ gap: space.sm }}>
+            {recent.map((entry) => (
+              <RecentRow
+                key={entry.id}
+                uri={entry.uri}
+                name={entry.sourceName}
+                meta={`${formatBytes(entry.resultBytes)} · ${entry.width}×${entry.height}`}
+                onPress={() => router.push('/history')}
+              />
+            ))}
+          </View>
+        )}
+
+        <View style={{ marginTop: space.xxl }}>
+          <Button
+            label="Build a PDF from images"
+            variant="secondary"
+            icon="file-text"
+            fullWidth
+            onPress={() => router.push('/pdf')}
+          />
+        </View>
+      </PageScroll>
+      <TabBar
+        active="index"
+        onNavigate={(route) => {
+          if (route !== 'index') router.push(pathFor(route));
+        }}
+      />
+    </Screen>
   );
 }
 
-function Segment({ active, label, onPress }: { active: boolean; label: string; onPress: () => void }) {
+function ResultCard({
+  result,
+  showOriginal,
+  onToggle,
+  onSave,
+  onShare,
+}: {
+  result: Result;
+  showOriginal: boolean;
+  onToggle: () => void;
+  onSave: () => void;
+  onShare: () => void;
+}) {
+  const palette = useTheme();
+  const shownUri = useDisplayUri(showOriginal ? result.originalUri : result.resultUri);
+  const saved = result.before - result.after;
+  const percent = result.before > 0 ? Math.round((saved / result.before) * 100) : 0;
+
+  return (
+    <Card style={{ gap: space.md, marginBottom: space.lg }} animate>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: space.sm }}>
+        <AppText variant="title" numberOfLines={1} style={{ flex: 1 }}>
+          {result.name}
+        </AppText>
+        <Chip label={showOriginal ? 'Before' : 'After'} icon="repeat" onPress={onToggle} />
+      </View>
+      <View
+        style={{
+          borderRadius: radius.md,
+          overflow: 'hidden',
+          backgroundColor: palette.surfaceAlt,
+          aspectRatio: 4 / 3,
+        }}
+      >
+        {shownUri ? (
+          <Image
+            source={{ uri: shownUri }}
+            style={{ width: '100%', height: '100%' }}
+            resizeMode="contain"
+            accessibilityLabel={showOriginal ? 'Original image' : 'Compressed result'}
+          />
+        ) : null}
+      </View>
+      <StatRow
+        items={[
+          { label: 'Original', value: formatBytes(result.before) },
+          { label: 'Result', value: formatBytes(result.after) },
+          { label: 'Pixels', value: `${result.width}×${result.height}` },
+        ]}
+      />
+      {result.limit ? (
+        <CapacityMeter
+          used={result.after}
+          limit={result.limit}
+          label={`${percent}% smaller · ${Math.round((result.after / result.limit) * 100)}% of the ${formatBytes(
+            result.limit,
+          )} limit`}
+        />
+      ) : (
+        <AppText variant="meta" tone="muted">
+          {result.originalWidth}×{result.originalHeight} → {result.width}×{result.height} · EXIF removed
+        </AppText>
+      )}
+      <Divider />
+      <View style={{ flexDirection: 'row', gap: space.sm }}>
+        <View style={{ flex: 1 }}>
+          <Button label={Platform.OS === 'web' ? 'Download' : 'Save'} icon="download" fullWidth onPress={onSave} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Button label="Share" icon="share-2" variant="secondary" fullWidth onPress={onShare} />
+        </View>
+      </View>
+    </Card>
+  );
+}
+
+function RecentRow({
+  uri,
+  name,
+  meta,
+  onPress,
+}: {
+  uri: string;
+  name: string;
+  meta: string;
+  onPress: () => void;
+}) {
+  const palette = useTheme();
+  const displayUri = useDisplayUri(uri);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: active }}
+      accessibilityLabel={`${name}, ${meta}`}
       onPress={onPress}
-      style={[styles.segment, active && styles.segmentActive]}
+      style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}
     >
-      <Text style={[styles.segmentLabel, active && styles.segmentLabelActive]} numberOfLines={1}>
-        {label}
-      </Text>
+      <Card style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }} padded>
+        <Thumb uri={displayUri} size={44} label={name} />
+        <View style={{ flex: 1 }}>
+          <AppText variant="bodyStrong" numberOfLines={1}>
+            {name}
+          </AppText>
+          <AppText variant="meta" tone="muted">
+            {meta}
+          </AppText>
+        </View>
+        <Icon name="chevron-right" size={18} color={palette.textMuted} />
+      </Card>
     </Pressable>
   );
 }
-
-function Chip({ active, label, onPress }: { active: boolean; label: string; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: active }}
-      onPress={onPress}
-      style={[styles.chip, active && styles.chipActive]}
-    >
-      <Text style={[styles.chipLabel, active && styles.chipLabelActive]} numberOfLines={1}>
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
-
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: theme.bg },
-  container: {
-    padding: theme.space.l,
-    gap: theme.space.m,
-    paddingBottom: theme.space.xl * 2,
-    width: '100%',
-    maxWidth: 600,
-    alignSelf: 'center',
-  },
-  title: { color: theme.text, fontSize: 32, fontWeight: '800', letterSpacing: -0.5 },
-  subtitle: { color: theme.textMuted, fontSize: 15, marginTop: -theme.space.s, marginBottom: theme.space.s, lineHeight: 21 },
-  row: { flexDirection: 'row', gap: theme.space.s },
-  btnHalf: { flex: 1 },
-  hint: { color: theme.textMuted, fontSize: 13, lineHeight: 19, marginTop: theme.space.m },
-  previewRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.m, marginTop: theme.space.m },
-  preview: { width: 64, height: 64, borderRadius: 12, backgroundColor: theme.surfaceAlt },
-  previewMeta: { flex: 1 },
-  metaTitle: { color: theme.text, fontWeight: '600' },
-  metaSub: { color: theme.textMuted, fontSize: 13 },
-  clear: { color: theme.accent, fontWeight: '600', fontSize: 13 },
-  segmentRow: { flexDirection: 'row', gap: theme.space.s },
-  segment: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
-    borderRadius: 12,
-    backgroundColor: theme.surfaceAlt,
-    alignItems: 'center',
-    minHeight: 44,
-    justifyContent: 'center',
-  },
-  segmentActive: { backgroundColor: theme.accent },
-  segmentLabel: { color: theme.textMuted, fontWeight: '600', fontSize: 13 },
-  segmentLabelActive: { color: '#06263B' },
-  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s, marginTop: theme.space.s },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 999,
-    backgroundColor: theme.surfaceAlt,
-    borderWidth: 1,
-    borderColor: theme.border,
-    maxWidth: '100%',
-    minHeight: 40,
-    justifyContent: 'center',
-  },
-  chipActive: { backgroundColor: '#123A5C', borderColor: theme.accent },
-  chipLabel: { color: theme.text, fontSize: 13 },
-  chipLabelActive: { color: theme.accent, fontWeight: '700' },
-  groupLabel: { color: theme.textMuted, fontSize: 12, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase', marginTop: theme.space.m },
-  inputRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s, marginTop: theme.space.m },
-  input: {
-    backgroundColor: theme.surfaceAlt,
-    borderWidth: 1,
-    borderColor: theme.border,
-    borderRadius: 12,
-    color: theme.text,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 16,
-    minWidth: 96,
-    fontVariant: ['tabular-nums'],
-  },
-  inputSuffix: { color: theme.textMuted, fontWeight: '700' },
-  inputNote: { color: theme.textMuted, fontSize: 12, flex: 1, textAlign: 'right' },
-  errorBox: { borderLeftWidth: 3, borderLeftColor: theme.danger, paddingLeft: theme.space.m, paddingVertical: theme.space.xs },
-  errorText: { color: theme.danger, fontSize: 14, lineHeight: 20 },
-  doneHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: theme.space.s },
-  doneTitle: { color: theme.text, fontWeight: '700', fontSize: 16, fontVariant: ['tabular-nums'] },
-  doneDelta: { fontWeight: '800', fontSize: 16, fontVariant: ['tabular-nums'] },
-  doneGood: { color: theme.success },
-  doneWarn: { color: theme.danger },
-  doneMeta: { color: theme.textMuted, fontSize: 12, marginTop: 2 },
-  compareFrame: {
-    marginTop: theme.space.m,
-    marginBottom: theme.space.s,
-    borderRadius: theme.radius,
-    overflow: 'hidden',
-    backgroundColor: theme.surfaceAlt,
-    height: 220,
-  },
-  compareImage: { width: '100%', height: '100%' },
-  doneActions: { marginTop: theme.space.m },
-  status: { color: theme.textMuted, fontSize: 13, marginTop: theme.space.s, lineHeight: 19 },
-  links: { flexDirection: 'row', justifyContent: 'space-around', marginTop: theme.space.s },
-  link: { color: '#E0F2FE', fontWeight: '700', fontSize: 15 },
-});

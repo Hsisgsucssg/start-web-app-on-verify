@@ -1,194 +1,278 @@
-import React, { useState } from 'react';
-import { Alert, FlatList, Image, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Stack } from 'expo-router';
-import { PrimaryButton } from '../components/ui';
-import { theme } from '../lib/theme';
+import React, { useMemo, useState } from 'react';
+import { Alert, Image, Modal, Platform, Pressable, View } from 'react-native';
+import { router } from 'expo-router';
+import {
+  AppText,
+  Button,
+  Card,
+  Divider,
+  EmptyState,
+  Icon,
+  IconButton,
+  Notice,
+  PageScroll,
+  Screen,
+  SectionHeading,
+  StatRow,
+  TabBar,
+  Thumb,
+  TopBar,
+  pathFor,
+} from '../components/ui';
+import { radius, space } from '../lib/theme';
+import { useTheme } from '../lib/ThemeProvider';
 import { formatBytes } from '../lib/imageUtils';
 import { saveToLibrary, shareFile } from '../lib/media';
 import { useDisplayUri } from '../lib/useDisplayUri';
 import { useAppState } from '../store/appStore';
 import type { HistoryEntry } from '../lib/types';
 
+function formatDate(timestamp: number): string {
+  const date = new Date(timestamp);
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${day}/${month}/${date.getFullYear()} · ${hours}:${minutes}`;
+}
+
 export default function HistoryScreen() {
-  const { history, clearHistory, removeHistory } = useAppState();
-  const [status, setStatus] = useState<string | null>(null);
+  const palette = useTheme();
+  const { history, removeHistory, clearHistory } = useAppState();
+  const [selected, setSelected] = useState<HistoryEntry | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const totals = useMemo(() => {
+    const original = history.reduce((sum, entry) => sum + entry.originalBytes, 0);
+    const result = history.reduce((sum, entry) => sum + entry.resultBytes, 0);
+    return { original, result, saved: Math.max(0, original - result) };
+  }, [history]);
 
   function confirmClear() {
     if (Platform.OS === 'web') {
       clearHistory();
+      setNotice('History cleared.');
       return;
     }
-    Alert.alert('Clear history?', 'This removes every entry and its saved copy from this device.', [
+    Alert.alert('Clear history?', 'The files themselves stay where you saved them.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear', style: 'destructive', onPress: () => clearHistory() },
+      {
+        text: 'Clear',
+        style: 'destructive',
+        onPress: () => {
+          clearHistory();
+          setNotice('History cleared.');
+        },
+      },
     ]);
   }
 
-  async function onSave(item: HistoryEntry) {
-    const result = await saveToLibrary(item.uri);
-    setStatus(result.message);
+  async function exportEntry(entry: HistoryEntry, action: 'save' | 'share') {
+    const outcome =
+      action === 'save'
+        ? await saveToLibrary(entry.uri)
+        : await shareFile(entry.uri, `image/${entry.format}`);
+    setNotice(outcome.ok ? outcome.message : outcome.message);
+    if (!outcome.ok) setSelected(null);
   }
 
-  async function onShare(item: HistoryEntry) {
-    const result = await shareFile(item.uri, `image/${item.format === 'jpeg' ? 'jpeg' : item.format}`);
-    setStatus(result.message);
-  }
-
-  function onDelete(item: HistoryEntry) {
-    if (Platform.OS === 'web') {
-      removeHistory(item.id);
-      return;
-    }
-    Alert.alert('Delete entry?', `“${item.sourceName}” will be removed from history.`, [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => removeHistory(item.id) },
-    ]);
+  function deleteEntry(entry: HistoryEntry) {
+    removeHistory(entry.id);
+    setSelected(null);
+    setNotice(`“${entry.sourceName}” removed from history.`);
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <Stack.Screen
-        options={{
-          headerShown: true,
-          headerTitle: 'History',
-          headerStyle: { backgroundColor: theme.bg },
-          headerTintColor: theme.text,
-          headerTitleStyle: { color: theme.text },
-          headerShadowVisible: false,
+    <Screen>
+      <TopBar
+        title="History"
+        subtitle="Fitted on this device"
+        right={
+          history.length > 0 ? (
+            <IconButton name="trash-2" label="Clear history" onPress={confirmClear} tint={palette.textMuted} />
+          ) : undefined
+        }
+      />
+      <PageScroll>
+        {notice ? (
+          <View style={{ marginTop: space.sm }}>
+            <Notice tone="success" title={notice} />
+          </View>
+        ) : null}
+
+        {history.length === 0 ? (
+          <EmptyState
+            icon="clock"
+            title="Nothing fitted yet"
+            body="Every image you compress or resize shows up here with its measured output size. Files stay on this device."
+            action={{ label: 'Fit an image', onPress: () => router.push('/') }}
+          />
+        ) : (
+          <>
+            <Card style={{ marginTop: space.lg, gap: space.md }}>
+              <AppText variant="micro" tone="muted">
+                All time
+              </AppText>
+              <StatRow
+                items={[
+                  { label: 'Results', value: String(history.length) },
+                  { label: 'Original', value: formatBytes(totals.original) },
+                  { label: 'Saved', value: formatBytes(totals.saved) },
+                ]}
+              />
+            </Card>
+
+            <SectionHeading title="Results" hint="Tap one to reopen, share or delete it" />
+            <View style={{ gap: space.sm }}>
+              {history.map((entry) => (
+                <HistoryRow key={entry.id} entry={entry} onOpen={() => setSelected(entry)} />
+              ))}
+            </View>
+          </>
+        )}
+        <View style={{ height: space.xxl }} />
+      </PageScroll>
+
+      <Modal visible={Boolean(selected)} transparent animationType="fade" onRequestClose={() => setSelected(null)}>
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: palette.scheme === 'dark' ? 'rgba(0,0,0,0.72)' : 'rgba(15,23,42,0.45)',
+            justifyContent: 'center',
+            padding: space.xl,
+          }}
+        >
+          {selected ? (
+            <View style={{ width: '100%', maxWidth: 480, alignSelf: 'center' }}>
+              <Card style={{ gap: space.md }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+                  <AppText variant="h2" style={{ flex: 1 }} numberOfLines={2}>
+                    {selected.sourceName}
+                  </AppText>
+                  <IconButton name="x" label="Close preview" onPress={() => setSelected(null)} />
+                </View>
+                <DetailPreview entry={selected} />
+                <StatRow
+                  items={[
+                    { label: 'Result', value: formatBytes(selected.resultBytes) },
+                    { label: 'From', value: formatBytes(selected.originalBytes) },
+                    { label: 'Pixels', value: `${selected.width}×${selected.height}` },
+                  ]}
+                />
+                <AppText variant="meta" tone="muted">
+                  {formatDate(selected.timestamp)}
+                </AppText>
+                <Divider />
+                <View style={{ flexDirection: 'row', gap: space.sm }}>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      label={Platform.OS === 'web' ? 'Download' : 'Save'}
+                      icon="download"
+                      fullWidth
+                      onPress={() => void exportEntry(selected, 'save')}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Button
+                      label="Share"
+                      icon="share-2"
+                      variant="secondary"
+                      fullWidth
+                      onPress={() => void exportEntry(selected, 'share')}
+                    />
+                  </View>
+                </View>
+                <Button
+                  label="Remove from history"
+                  icon="trash-2"
+                  variant="ghost"
+                  onPress={() => deleteEntry(selected)}
+                />
+              </Card>
+            </View>
+          ) : null}
+        </View>
+      </Modal>
+
+      <TabBar
+        active="history"
+        onNavigate={(route) => {
+          if (route !== 'history') router.push(pathFor(route));
         }}
       />
-      <View style={styles.body}>
-        {history.length === 0 ? (
-          <View style={styles.emptyWrap}>
-            <Text style={styles.emptyTitle}>Nothing fitted yet</Text>
-            <Text style={styles.empty}>Pick an image on the home screen and it lands here, with its original and final size.</Text>
-          </View>
-        ) : (
-          <FlatList
-            data={history}
-            keyExtractor={(item) => item.id}
-            ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-            contentContainerStyle={styles.list}
-            ListFooterComponent={
-              <View style={styles.footer}>
-                {status ? (
-                  <Text style={styles.status} accessibilityLiveRegion="polite">
-                    {status}
-                  </Text>
-                ) : null}
-                <PrimaryButton label="Clear history" variant="danger" onPress={confirmClear} />
-              </View>
-            }
-            renderItem={({ item }) => (
-              <Entry item={item} onSave={() => void onSave(item)} onShare={() => void onShare(item)} onDelete={() => onDelete(item)} />
-            )}
-          />
-        )}
-      </View>
-    </SafeAreaView>
+    </Screen>
   );
 }
 
-function Entry({
-  item,
-  onSave,
-  onShare,
-  onDelete,
-}: {
-  item: HistoryEntry;
-  onSave: () => void;
-  onShare: () => void;
-  onDelete: () => void;
-}) {
-  const pct =
-    item.originalBytes > 0 ? Math.round(((item.originalBytes - item.resultBytes) / item.originalBytes) * 100) : 0;
-  const when = new Date(item.timestamp).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-  const thumbUri = useDisplayUri(item.uri);
-  return (
-    <View style={styles.card}>
-      <View style={styles.cardTop}>
-        <Image source={{ uri: thumbUri }} style={styles.thumb} accessibilityLabel={`Fitted image of ${item.sourceName}`} />
-        <View style={styles.metaWrap}>
-          <Text style={styles.name} numberOfLines={1}>
-            {item.sourceName}
-          </Text>
-          <Text style={styles.meta}>
-            {formatBytes(item.originalBytes)} → {formatBytes(item.resultBytes)} · {item.format.toUpperCase()} ·{' '}
-            {item.width}×{item.height}
-          </Text>
-          <Text style={[styles.saving, pct < 0 && styles.grew]}>
-            {pct > 0 ? `${pct}% smaller` : pct < 0 ? `${Math.abs(pct)}% larger` : 'same size'} · {when}
-          </Text>
-        </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Delete ${item.sourceName}`} onPress={onDelete} hitSlop={10}>
-          <Text style={styles.delete}>×</Text>
-        </Pressable>
-      </View>
-      <View style={styles.actions}>
-        <Action label="Save" onPress={onSave} />
-        <Action label="Share" onPress={onShare} />
-      </View>
-    </View>
-  );
-}
-
-function Action({ label, onPress }: { label: string; onPress: () => void }) {
+function HistoryRow({ entry, onOpen }: { entry: HistoryEntry; onOpen: () => void }) {
+  const palette = useTheme();
+  const uri = useDisplayUri(entry.uri);
+  const saved = entry.originalBytes - entry.resultBytes;
+  const percent = entry.originalBytes > 0 ? Math.round((saved / entry.originalBytes) * 100) : 0;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={onPress}
-      style={({ pressed }) => [styles.action, pressed && styles.actionPressed]}
+      accessibilityLabel={`${entry.sourceName}, ${formatBytes(entry.resultBytes)}, ${formatDate(entry.timestamp)}`}
+      accessibilityHint="Opens preview with save, share and delete"
+      onPress={onOpen}
+      style={({ pressed }) => [
+        { opacity: pressed ? 0.75 : 1, borderRadius: radius.lg },
+      ]}
     >
-      <Text style={styles.actionLabel}>{label}</Text>
+      <Card style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }} padded>
+        <Thumb uri={uri} size={52} label={entry.sourceName} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <AppText variant="bodyStrong" numberOfLines={1}>
+            {entry.sourceName}
+          </AppText>
+          <AppText variant="meta" tone="muted" numberOfLines={1}>
+            {formatBytes(entry.resultBytes)} · {entry.width}×{entry.height}
+            {percent > 0 ? ` · ${percent}% smaller` : ''}
+          </AppText>
+          <AppText variant="meta" tone="subtle">
+            {formatDate(entry.timestamp)}
+          </AppText>
+        </View>
+        <Icon name="chevron-right" size={18} color={palette.textMuted} />
+      </Card>
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: theme.bg },
-  body: {
-    flex: 1,
-    paddingHorizontal: theme.space.l,
-    paddingTop: theme.space.m,
-    width: '100%',
-    maxWidth: 640,
-    alignSelf: 'center',
-  },
-  list: { paddingBottom: theme.space.l },
-  emptyWrap: { paddingTop: theme.space.xl, gap: theme.space.s, paddingHorizontal: theme.space.m },
-  emptyTitle: { color: theme.text, fontSize: 18, fontWeight: '700', textAlign: 'center' },
-  empty: { color: theme.textMuted, textAlign: 'center', lineHeight: 21, fontSize: 14 },
-  card: {
-    backgroundColor: theme.surface,
-    borderRadius: theme.radius,
-    borderWidth: 1,
-    borderColor: theme.border,
-    padding: theme.space.m,
-    gap: theme.space.m,
-  },
-  cardTop: { flexDirection: 'row', alignItems: 'center', gap: theme.space.m },
-  thumb: { width: 56, height: 56, borderRadius: 10, backgroundColor: theme.surfaceAlt },
-  metaWrap: { flex: 1 },
-  name: { color: theme.text, fontWeight: '700' },
-  meta: { color: theme.textMuted, fontSize: 13, marginTop: 3, fontVariant: ['tabular-nums'] },
-  saving: { color: theme.success, fontSize: 12, marginTop: 3, fontWeight: '600' },
-  grew: { color: theme.danger },
-  delete: { color: theme.textMuted, fontSize: 24, lineHeight: 26, paddingHorizontal: 4 },
-  actions: { flexDirection: 'row', gap: theme.space.s },
-  action: {
-    flex: 1,
-    minHeight: 44,
-    borderRadius: 12,
-    backgroundColor: theme.surfaceAlt,
-    borderWidth: 1,
-    borderColor: theme.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  actionPressed: { opacity: 0.7 },
-  actionLabel: { color: theme.accent, fontWeight: '700', fontSize: 14 },
-  footer: { gap: theme.space.s, marginTop: theme.space.l },
-  status: { color: theme.textMuted, fontSize: 13, textAlign: 'center' },
-});
+function DetailPreview({ entry }: { entry: HistoryEntry }) {
+  const palette = useTheme();
+  const uri = useDisplayUri(entry.uri);
+  return (
+    <View
+      style={{
+        borderRadius: radius.md,
+        overflow: 'hidden',
+        backgroundColor: palette.surfaceAlt,
+        aspectRatio: 4 / 3,
+      }}
+    >
+      <PreviewImage uri={uri} label={entry.sourceName} />
+    </View>
+  );
+}
+
+function PreviewImage({ uri, label }: { uri: string; label: string }) {
+  const palette = useTheme();
+  const [failed, setFailed] = useState(false);
+  if (!uri || failed) {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+        <Icon name="image" size={26} color={palette.textSubtle} />
+      </View>
+    );
+  }
+  return (
+    <Image
+      source={{ uri }}
+      style={{ width: '100%', height: '100%' }}
+      resizeMode="contain"
+      accessibilityLabel={label}
+      onError={() => setFailed(true)}
+    />
+  );
+}

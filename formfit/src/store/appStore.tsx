@@ -11,6 +11,7 @@ interface AppState {
   removeHistory: (id: string) => void;
   clearHistory: () => void;
   addPreset: (preset: Preset) => void;
+  updatePreset: (preset: Preset) => void;
   removePreset: (id: string) => void;
   hydrated: boolean;
 }
@@ -59,6 +60,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addPreset: (preset) => {
         setCustomPresets((prev) => {
           const next = [preset, ...prev];
+          void saveCustomPresets(next);
+          return next;
+        });
+      },
+      updatePreset: (preset) => {
+        setCustomPresets((prev) => {
+          const next = prev.map((p) => (p.id === preset.id ? preset : p));
           void saveCustomPresets(next);
           return next;
         });

@@ -1,38 +1,51 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
-import { Platform } from 'react-native';
+import { useFonts } from 'expo-font';
+import React from 'react';
+import { View } from 'react-native';
 import { AppProvider } from '../store/appStore';
 import { MonetisationProvider } from '../lib/monetisation';
-import { theme } from '../lib/theme';
+import { ThemeProvider, useTheme, useThemeContext } from '../lib/ThemeProvider';
+import { fontFiles } from '../lib/theme';
+
+function RootStack() {
+  const palette = useTheme();
+  const { scheme } = useThemeContext();
+  return (
+    <>
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: palette.bg },
+          animation: 'slide_from_right',
+        }}
+      >
+        <Stack.Screen name="index" />
+        <Stack.Screen name="history" />
+        <Stack.Screen name="presets" />
+        <Stack.Screen name="pdf" />
+      </Stack>
+    </>
+  );
+}
 
 export default function RootLayout() {
-  // Web: paint the document itself dark, so no light-on-white flash and the
-  // page background matches what contrast tools measure.
-  useEffect(() => {
-    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
-    document.documentElement.style.backgroundColor = theme.bg;
-    document.documentElement.style.colorScheme = 'dark';
-    document.body.style.backgroundColor = theme.bg;
-  }, []);
+  const [fontsLoaded, fontError] = useFonts(fontFiles);
+
+  if (!fontsLoaded && !fontError) {
+    // The web document is already painted dark by +html.tsx, so this is a blank
+    // frame rather than a white flash while the two font families load.
+    return <View style={{ flex: 1, backgroundColor: '#080F19' }} />;
+  }
 
   return (
-    <AppProvider>
-      <MonetisationProvider>
-        <StatusBar style="light" />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: theme.bg },
-            animation: 'slide_from_right',
-          }}
-        >
-          <Stack.Screen name="index" />
-          <Stack.Screen name="history" />
-          <Stack.Screen name="presets" />
-          <Stack.Screen name="pdf" />
-        </Stack>
-      </MonetisationProvider>
-    </AppProvider>
+    <ThemeProvider>
+      <AppProvider>
+        <MonetisationProvider>
+          <RootStack />
+        </MonetisationProvider>
+      </AppProvider>
+    </ThemeProvider>
   );
 }

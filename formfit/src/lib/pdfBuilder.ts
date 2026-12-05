@@ -1,7 +1,9 @@
 /**
- * Minimal PDF writer: one A4 page per JPEG, embedded with /DCTDecode so the
+ * Minimal PDF writer: one page per JPEG, embedded with /DCTDecode so the
  * browser never has to decode or re-compress the bytes. No dependencies.
  */
+import type { PdfPageLayout } from './pdfExport.types';
+
 export interface PdfImagePage {
   /** JPEG file bytes, exactly as they will be embedded. */
   bytes: Uint8Array;
@@ -9,8 +11,10 @@ export interface PdfImagePage {
   height: number;
 }
 
-const PAGE_WIDTH = 595.28;
-const PAGE_HEIGHT = 841.89;
+const PAGE_SIZES = {
+  a4: { width: 595.28, height: 841.89 },
+  letter: { width: 612, height: 792 },
+} as const;
 const MARGIN = 24;
 const BINARY_MARKER = new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]);
 
@@ -18,11 +22,16 @@ function fixed(value: number): string {
   return (Math.round(value * 100) / 100).toString();
 }
 
-export function buildPdf(pages: PdfImagePage[]): Uint8Array {
+export function buildPdf(pages: PdfImagePage[], layout?: PdfPageLayout): Uint8Array {
   if (pages.length === 0) throw new Error('A PDF needs at least one page.');
   for (const page of pages) {
     if (!page.bytes.length) throw new Error('A PDF page has no image bytes.');
   }
+
+  const paper = PAGE_SIZES[layout?.size ?? 'a4'];
+  const landscape = layout?.orientation === 'landscape';
+  const PAGE_WIDTH = landscape ? paper.height : paper.width;
+  const PAGE_HEIGHT = landscape ? paper.width : paper.height;
 
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];

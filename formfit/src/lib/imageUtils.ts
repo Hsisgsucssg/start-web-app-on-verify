@@ -166,6 +166,15 @@ export function computeTargetDimensions(
         height = Math.max(1, Math.round(original.height * scale));
         break;
       }
+      case 'longEdge': {
+        if (!Number.isFinite(resize.edge) || resize.edge < 1) {
+          throw new ImageEngineError('The long edge must be at least 1px', 'INVALID_INPUT');
+        }
+        const scale = Math.min(1, resize.edge / Math.max(original.width, original.height));
+        width = Math.max(1, Math.round(original.width * scale));
+        height = Math.max(1, Math.round(original.height * scale));
+        break;
+      }
       case 'preset': {
         const preset = BUILT_IN_PRESETS.find((p) => p.id === resize.presetId);
         if (preset?.maxDimension && Math.max(width, height) > 0) {
